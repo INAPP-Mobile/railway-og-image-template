@@ -22,6 +22,18 @@ const app = express();
 // Trust Railway proxy headers
 app.set('trust proxy', 1);
 
+// JSON bodies for the POST variants of the render routes. The paid gateway
+// calls these tools via POST; carrying title/description/image in a GET
+// query string hits Node's 16KB header limit (HTTP 431) on long inputs.
+// 2mb leaves room for a data:-URI image param (rejected later by the
+// http(s)-only image check, but it must parse first).
+app.use(express.json({ limit: '2mb' }));
+
+/** Render params from query (GET) and/or JSON body (POST); body wins. */
+function paramsOf(req) {
+  return { ...req.query, ...(req.body && typeof req.body === 'object' ? req.body : {}) };
+}
+
 // Warm the font cache so the first request does not pay for a font fetch.
 preloadFonts();
 
@@ -68,10 +80,12 @@ function sendPNG(res, buffer) {
 
 // Serve the generator on both paths: /og-image is the documented route and
 // /og is the short alias used by the api-mono gateway (handle_path /og*
-// strips the prefix, so the upstream sees /og-image).
-app.get(['/og-image', '/og', '/og/og-image', '/og/og'], async (req, res) => {
+// strips the prefix, so the upstream sees /og-image). GET serves crawlers
+// and standalone template use; POST serves the paid gateway tools, whose
+// inputs can exceed GET header limits.
+app.all(['/og-image', '/og', '/og/og-image', '/og/og'], async (req, res) => {
   try {
-    const pngBuffer = await generateOGImage(req.query);
+    const pngBuffer = await generateOGImage(paramsOf(req));
     sendPNG(res, pngBuffer);
   } catch (err) {
     console.error('OG image generation error:', err.message);
@@ -85,16 +99,17 @@ app.get(['/og-image', '/og', '/og/og-image', '/og/og'], async (req, res) => {
  * Results are cached by a hash of every input that affects the output, so
  * repeated crawler hits cost nothing and never re-trigger a generation.
  */
-app.get(
+app.all(
   ['/og-image-ai', '/og-ai', '/og/og-image-ai', '/og/og-ai'],
   async (req, res) => {
     try {
+      const params = paramsOf(req);
       const key = cache.cacheKey({
-        title: req.query.title,
-        description: req.query.description,
-        badge: req.query.badge,
-        style: req.query.style,
-        imageUrl: req.query.image,
+        title: params.title,
+        description: params.description,
+        badge: params.badge,
+        style: params.style,
+        imageUrl: params.image,
         variant: 'ai',
       });
 
@@ -105,7 +120,7 @@ app.get(
         return;
       }
 
-      const { buffer, fallback } = await generateOGImageWithAI(req.query);
+      const { buffer, fallback } = await generateOGImageWithAI(params);
 
       // A degraded (plain) render is NOT cached. Caching it would pin the
       // card to the fallback for the whole TTL even after the media service
