@@ -117,7 +117,7 @@ function validateParams(query) {
 
   const style = normalizeStyle(query.style);
 
-  const enhance = query.enhance === 'true' || query.enhance === '1';
+  const enhance = query.enhance === true || query.enhance === 'true' || query.enhance === '1';
 
   return { title, description, imageUrl, badge, style, enhance };
 }
